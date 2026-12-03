@@ -1,0 +1,17 @@
+# ---- secrets and personal data: NEVER commit these ----
+.env
+*.env
+!.env.example
+fastapi_service/session_data/*
+!fastapi_service/session_data/.gitkeep
+.ulo_helper_profile/
+
+# ---- local environments / junk ----
+helper/.venv/
+.venv/
+__pycache__/
+*.pyc
+*.db
+node_modules/
+.DS_Store
+Thumbs.db

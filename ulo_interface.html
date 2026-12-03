@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1a1a1a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="manifest" href="./manifest.json">
+<title id="pageTitle">Assistant</title>
+<style>
+  body { font-family: -apple-system, sans-serif; background: #1a1a1a; color: #eee; margin: 0; padding: 20px; padding-top: max(20px, env(safe-area-inset-top)); padding-bottom: max(20px, env(safe-area-inset-bottom)); }
+  #app { max-width: 600px; margin: 0 auto; }
+  h1 { text-align: center; }
+  #log { min-height: 300px; max-height: 60vh; overflow-y: auto; border: 1px solid #444; border-radius: 10px; padding: 15px; margin-bottom: 15px; background: #222; }
+  .msg { margin: 8px 0; padding: 10px 14px; border-radius: 12px; max-width: 80%; white-space: pre-wrap; }
+  .user { background: #2b6cb0; margin-left: auto; text-align: right; }
+  .ulo { background: #333; }
+  .confirm-box { background: #4a3b0a; border: 1px solid #b8860b; border-radius: 10px; padding: 12px; margin: 8px 0; }
+  .confirm-box button { margin: 6px 6px 0 0; padding: 8px 16px; border-radius: 6px; border: none; cursor: pointer; }
+  #confirmYes { background: #2f855a; color: white; }
+  #confirmNo { background: #742a2a; color: white; }
+  #inputRow { display: flex; gap: 8px; }
+  #textInput { flex: 1; padding: 12px; border-radius: 8px; border: 1px solid #444; background: #222; color: #eee; }
+  button.action { padding: 12px 18px; border-radius: 8px; border: none; background: #2b6cb0; color: white; cursor: pointer; font-size: 18px; }
+  button.action:active { background: #1a4d80; }
+  button.action.small { font-size: 15px; padding: 12px 12px; background: #4a5568; }
+  button.action.listening { background: #c53030; }
+  button.action.small.on { background: #2f855a; }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  #helperStatus { text-align: center; font-size: 12px; color: #aaa; margin: -6px 0 12px; }
+  label.opt { display: block; margin-top: 10px; font-size: 13px; color: #aaa; }
+</style>
+</head>
+<body>
+<div id="app">
+  <h1 id="pageHeading">🦉 Assistant</h1>
+  <div id="helperStatus">Laptop helper: check ho raha hai...</div>
+  <div id="log"></div>
+  <div id="inputRow">
+    <input type="text" id="textInput" placeholder="Type or use the mic...">
+    <button class="action small" id="langBtn" title="Voice language">हि</button>
+    <button class="action small" id="speakBtn" title="Bolke jawab">🔇</button>
+    <button class="action small" id="wakeBtn" title="Hands-free: sirf 'Ulo ...' bolne par sune">🎧</button>
+    <button class="action" id="micBtn">🎤</button>
+    <button class="action" id="sendBtn">➤</button>
+  </div>
+  <label class="opt"><input type="checkbox" id="autoSend"> Bolne ke baad khud bhejo (auto-send). Band rakhoge toh pehle text dikhega, aap ➤ dabake bhejoge.</label>
+  <label class="opt" id="wakeNote" style="display:none">🎧 Hands-free chalu hai: browser mic LAGATAR sun raha hai (audio browser ki speech service (Google/Microsoft) ke paas jata hai). Sirf "Ulo ..." se shuru hone wali baat kaam karti hai. Band karne ke liye 🎧 dobara dabao.</label>
+</div>
+
+<script>
+const API_URL = "http://127.0.0.1:8000";
+const API_KEY = prompt("Apna ULO_API_KEY daalo (jo .env file mein hai):");
+
+let ASSISTANT_NAME = "Ulo";
+(async function loadConfig() {
+  try {
+    const res = await fetch(`${API_URL}/config`);
+    const data = await res.json();
+    ASSISTANT_NAME = data.assistant_name || "Ulo";
+  } catch (e) {}
+  document.getElementById('pageTitle').textContent = ASSISTANT_NAME;
+  document.getElementById('pageHeading').textContent = `🦉 ${ASSISTANT_NAME}`;
+})();
+
+const log = document.getElementById('log');
+const textInput = document.getElementById('textInput');
+
+function addMessage(text, who) {
+  const div = document.createElement('div');
+  div.className = `msg ${who}`;
+  div.textContent = text;
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+  if (who === 'ulo') speakIfOn(text);
+  return div;
+}
+
+// ---- Spoken replies (the browser's own text-to-speech; free, no extra install) ----
+let speakOn = false;
+try { speakOn = localStorage.getItem('ulo_speak') === '1'; } catch (e) {}
+let speakingNow = false;
+function speakIfOn(text) {
+  const synth = window.speechSynthesis;
+  if (!speakOn || !synth || !text || text === '...') return;
+  const clean = String(text).replace(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF\uFE0F]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  if (!clean) return;
+  const u = new SpeechSynthesisUtterance(clean);
+  u.lang = /[\u0900-\u097F]/.test(clean) ? 'hi-IN' : 'en-IN';
+  const voices = (synth.getVoices && synth.getVoices()) || [];
+  const v = voices.find(x => x.lang === u.lang) || voices.find(x => x.lang && x.lang.slice(0, 2) === u.lang.slice(0, 2));
+  if (v) u.voice = v;
+  u.onstart = () => { speakingNow = true; wakePause(); };
+  u.onend = u.onerror = () => { speakingNow = false; wakeResume(); };
+  synth.speak(u);
+}
+function stopSpeaking() {
+  try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) {}
+  speakingNow = false;
+}
+const speakBtn = document.getElementById('speakBtn');
+function renderSpeak() {
+  speakBtn.textContent = speakOn ? '\u{1F50A}' : '\u{1F507}';
+  speakBtn.classList.toggle('on', speakOn);
+  speakBtn.title = speakOn ? 'Bolke jawab: ON (band karne ke liye dabao)' : 'Bolke jawab: OFF (chalu karne ke liye dabao)';
+}
+renderSpeak();
+speakBtn.onclick = () => {
+  speakOn = !speakOn;
+  try { localStorage.setItem('ulo_speak', speakOn ? '1' : '0'); } catch (e) {}
+  if (!speakOn) stopSpeaking();
+  renderSpeak();
+  if (speakOn) speakIfOn('Theek hai, ab main bolke jawab dunga.');
+};
+
+// ---- Time / reminders (the page keeps the timers, so the page must stay open) ----
+function formatTimeReply(kind) {
+  const now = new Date();
+  const t = now.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+  const d = now.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  if (kind === 'date') return `Aaj ${d} hai.`;
+  if (kind === 'time') return `Abhi ${t} hue hain.`;
+  return `Abhi ${t} hue hain, aaj ${d}.`;
+}
+function notify(title, body) {
+  try {
+    if (!('Notification' in window)) return;
+    if (Notification.permission === 'granted') new Notification(title, { body });
+    else if (Notification.permission === 'default') Notification.requestPermission();
+  } catch (e) {}
+}
+function remindersLoad() { try { return JSON.parse(localStorage.getItem('ulo_reminders') || '[]'); } catch (e) { return []; } }
+function remindersSave(list) { try { localStorage.setItem('ulo_reminders', JSON.stringify(list)); } catch (e) {} }
+function fireReminder(r) {
+  remindersSave(remindersLoad().filter(x => x.id !== r.id));
+  addMessage('\u23F0 Yaad dila raha hoon: ' + r.text, 'ulo');
+  notify('\u23F0 ' + (ASSISTANT_NAME || 'Ulo'), r.text);
+}
+function armReminder(r) {
+  const delay = r.due - Date.now();
+  if (delay <= 0) { fireReminder(r); return; }
+  setTimeout(() => fireReminder(r), Math.min(delay, 2147483000));
+}
+function scheduleReminder(data) {
+  let due = null;
+  if (typeof data.seconds === 'number') {
+    due = Date.now() + data.seconds * 1000;
+  } else if (Array.isArray(data.at)) {
+    for (const hm of data.at) {
+      const d = new Date(); d.setHours(hm[0], hm[1], 0, 0);
+      if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1);
+      if (due === null || d.getTime() < due) due = d.getTime();
+    }
+  }
+  if (due === null) return null;
+  const r = { id: String(Date.now()) + Math.random().toString(36).slice(2, 6), due, text: String(data.text || 'Time ho gaya!').slice(0, 200) };
+  remindersSave(remindersLoad().concat([r]));
+  armReminder(r);
+  notify(ASSISTANT_NAME || 'Ulo', 'Reminder set ho gaya.');   // also asks for notification permission, once
+  return due;
+}
+remindersLoad().forEach((r) => {
+  if (r.due < Date.now() - 600000) {                           // missed by more than 10 minutes
+    remindersSave(remindersLoad().filter(x => x.id !== r.id));
+    addMessage('Yeh reminder miss ho gaya (page band tha): ' + r.text, 'ulo');
+  } else { armReminder(r); }
+});
+
+// ---- Laptop helper: a small program on THIS laptop (outside Docker) that can open
+// desktop apps and drive a visible browser. See helper/README.md.
+const HELPER_URL = "http://127.0.0.1:8765";
+const helperStatus = document.getElementById('helperStatus');
+const HELPER_HELP = 'Laptop helper chalu nahi hai. Project ke helper folder mein start_helper.bat (Mac pe start_helper.sh) double-click karo, uski window khuli rehne do, phir dobara bolo. (Yeh sirf isi laptop ke browser se kaam karta hai.)';
+
+async function helperCall(path, body) {
+  const res = await fetch(HELPER_URL + path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Ulo-Key': API_KEY },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: res.status, data: await res.json() };
+}
+async function checkHelper() {
+  try {
+    const res = await fetch(HELPER_URL + '/ping');
+    const d = await res.json();
+    helperStatus.textContent = d.ulo_helper ? '🟢 Laptop helper: chalu' : '⚪ Laptop helper: nahi mila';
+    return !!d.ulo_helper;
+  } catch (e) {
+    helperStatus.textContent = '⚪ Laptop helper: band (apps / browser tasks ke liye start_helper chalao)';
+    return false;
+  }
+}
+
+function askBox(text, buttons) {
+  const box = document.createElement('div');
+  box.className = 'confirm-box';
+  const label = document.createElement('div');
+  label.textContent = text;                       // textContent: page text must never be treated as HTML
+  box.appendChild(label);
+  buttons.forEach(([caption, id, onClick]) => {
+    const b = document.createElement('button');
+    b.id = id; b.textContent = caption;
+    b.onclick = () => { box.remove(); onClick(); };
+    box.appendChild(b);
+  });
+  log.appendChild(box);
+  log.scrollTop = log.scrollHeight;
+}
+
+async function runBrowserTask(data) {
+  let start;
+  try {
+    start = await helperCall('/browser_task', { goal: data.goal, start_url: data.start_url || null });
+  } catch (e) { addMessage(HELPER_HELP, 'ulo'); checkHelper(); return; }
+  if (start.status !== 200) { addMessage('❌ ' + (start.data.error || 'Task shuru nahi ho paya.'), 'ulo'); return; }
+
+  const jobId = start.data.job_id;
+  const box = addMessage('', 'ulo');
+  const statusSpan = document.createElement('span');
+  const stopBtn = document.createElement('button');
+  stopBtn.className = 'action small'; stopBtn.textContent = '⏹ Stop'; stopBtn.style.marginLeft = '10px';
+  stopBtn.onclick = () => helperCall(`/job/${jobId}/stop`, {}).catch(() => {});
+  box.appendChild(statusSpan); box.appendChild(stopBtn);
+  statusSpan.textContent = '🖥 Browser mein kaam shuru ho raha hai...';
+
+  const FINAL = { done: '✅', blocked: '⚠️', stopped: '⏹', error: '❌', max_steps: '⏱️' };
+  let shownPrompt = 0;
+  while (true) {
+    await new Promise((r) => setTimeout(r, 1500));
+    let job;
+    try { job = (await helperCall(`/job/${jobId}`)).data; }
+    catch (e) { stopBtn.remove(); addMessage('Helper se connection toot gaya.', 'ulo'); return; }
+
+    const lastStep = job.steps.length ? job.steps[job.steps.length - 1] : '';
+    statusSpan.textContent = `🖥 ${job.status === 'running' ? 'Chal raha hai' : job.status} - ${lastStep}`;
+
+    if (job.pending && job.pending.id !== shownPrompt) {
+      shownPrompt = job.pending.id;
+      if (job.status === 'needs_confirmation') {
+        askBox('Agent yeh karne wala hai: ' + job.pending.description, [
+          ['Haan, karo', 'confirmYes', () => helperCall(`/job/${jobId}/confirm`, { approve: true })],
+          ['Nahi, ruk jao', 'confirmNo', () => helperCall(`/job/${jobId}/confirm`, { approve: false })],
+        ]);
+      } else if (job.status === 'needs_user') {
+        askBox(job.pending.message, [['Ho gaya, Continue', 'continueBtn', () => helperCall(`/job/${jobId}/continue`, {})]]);
+      }
+    }
+    if (FINAL[job.status]) {
+      stopBtn.remove();
+      addMessage(`${FINAL[job.status]} ${job.summary || job.status}`, 'ulo');
+      return;
+    }
+  }
+}
+
+async function sendCommand(text, confirmed = false, approvedAction = null) {
+  stopSpeaking();
+  if (!confirmed) addMessage(text, 'user');
+  const thinking = addMessage('...', 'ulo');
+
+  try {
+    const res = await fetch(`${API_URL}/command`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-API-Key': API_KEY },
+      body: JSON.stringify({ text, confirmed, approved_action: approvedAction }),
+    });
+    const data = await res.json();
+    thinking.remove();
+
+    if (data.action === 'chat') {
+      addMessage(data.reply, 'ulo');
+    } else if (data.action === 'set_reminder') {
+      addMessage(scheduleReminder(data) ? data.reply : 'Reminder set nahi ho paya.', 'ulo');
+    } else if (data.action === 'show_time') {
+      addMessage(formatTimeReply(data.kind), 'ulo');
+    } else if (data.action === 'open_url' && !/^https?:\/\//i.test(String(data.url || ''))) {
+      // Second safety layer (the server already checks): only ever open plain web links.
+      addMessage('Yeh link safe nahi laga, isliye nahi khola.', 'ulo');
+    } else if (data.action === 'open_url') {
+      addMessage(data.reply || `${data.label} khol raha hoon...`, 'ulo');
+      // Opened by YOUR browser, i.e. on your screen. If the browser blocks the
+      // pop-up (it often does when it wasn't triggered by a click), show a
+      // button instead, because a real click is always allowed.
+      const win = window.open(data.url, '_blank');
+      if (win) {
+        try { win.opener = null; } catch (e) {}
+      } else {
+        const wrap = document.createElement('div');
+        wrap.className = 'msg ulo';
+        const link = document.createElement('a');
+        link.href = data.url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.style.color = '#90cdf4';
+        link.textContent = `👉 ${data.label || 'Link'} kholo (browser ne auto-open block kiya)`;
+        wrap.appendChild(link);
+        log.appendChild(wrap);
+        log.scrollTop = log.scrollHeight;
+      }
+    } else if (data.action === 'remember_fact') {
+      addMessage(data.reply, 'ulo');
+    } else if (data.action === 'whatsapp_send' && data.needs_confirmation) {
+      const box = document.createElement('div');
+      box.className = 'confirm-box';
+      box.innerHTML = `<div><b>${data.contact_name}</b> ko bhejna hai:</div><div>"${data.message}"</div>`;
+      const yesBtn = document.createElement('button');
+      yesBtn.id = 'confirmYes'; yesBtn.textContent = 'Haan, bhejo';
+      yesBtn.onclick = () => { box.remove(); sendCommand(text, true, data); };
+      const noBtn = document.createElement('button');
+      noBtn.id = 'confirmNo'; noBtn.textContent = 'Nahi';
+      noBtn.onclick = () => { box.remove(); addMessage('Theek hai, cancel kar diya.', 'ulo'); };
+      box.appendChild(yesBtn); box.appendChild(noBtn);
+      log.appendChild(box);
+    } else if (data.action === 'whatsapp_send' && !data.needs_confirmation) {
+      addMessage(data.success ? `✅ Message bhej diya ${data.contact}!` : `❌ Error: ${data.error}`, 'ulo');
+    } else if (data.action === 'send_email' && data.needs_confirmation) {
+      const box = document.createElement('div');
+      box.className = 'confirm-box';
+      box.innerHTML = `<div><b>${data.to_address}</b> ko email:</div><div><b>Subject:</b> ${data.subject}</div><div>${data.body}</div>`;
+      const yesBtn = document.createElement('button');
+      yesBtn.id = 'confirmYes'; yesBtn.textContent = 'Haan, bhejo';
+      yesBtn.onclick = () => { box.remove(); sendCommand(text, true, data); };
+      const noBtn = document.createElement('button');
+      noBtn.id = 'confirmNo'; noBtn.textContent = 'Nahi';
+      noBtn.onclick = () => { box.remove(); addMessage('Theek hai, cancel kar diya.', 'ulo'); };
+      box.appendChild(yesBtn); box.appendChild(noBtn);
+      log.appendChild(box);
+    } else if (data.action === 'send_email' && !data.needs_confirmation) {
+      addMessage(data.success ? `✅ Email bhej diya ${data.to}!` : `❌ Error: ${data.error}`, 'ulo');
+    } else if (data.action === 'create_document') {
+      addMessage(data.success ? `✅ Document ban gaya: ${data.path}` : `❌ Error: ${data.error}`, 'ulo');
+    } else if (data.action === 'open_app') {
+      addMessage(data.reply, 'ulo');
+      try {
+        const r = await helperCall('/open_app', { app: data.app });
+        if (r.status !== 200 || !r.data.ok) addMessage('❌ ' + (r.data.error || 'App nahi khul paya.'), 'ulo');
+      } catch (e) { addMessage(HELPER_HELP, 'ulo'); checkHelper(); }
+    } else if (data.action === 'browser_task') {
+      addMessage(data.reply, 'ulo');
+      await runBrowserTask(data);
+    } else if (data.action === 'vision_task') {
+      const HIDDEN = ' (Yeh kaam ek chhupe hue background browser mein hua, aapki screen pe kuch nahi dikhta.)';
+      if (data.status === 'done') addMessage(`✅ ${data.summary}${HIDDEN}`, 'ulo');
+      else if (data.status === 'blocked') addMessage(`⚠️ Ruk gaya: ${data.summary}${HIDDEN}`, 'ulo');
+      else if (data.status === 'max_steps_reached') addMessage(`⏱️ ${data.summary}${HIDDEN}`, 'ulo');
+      else if (data.status === 'stopped_for_confirmation') {
+        const box = document.createElement('div');
+        box.className = 'confirm-box';
+        box.innerHTML = `<div>${data.summary}</div>`;
+        const yesBtn = document.createElement('button');
+        yesBtn.id = 'confirmYes'; yesBtn.textContent = 'Haan, aage badho';
+        yesBtn.onclick = () => { box.remove(); sendCommand(text, true, data); };
+        const noBtn = document.createElement('button');
+        noBtn.id = 'confirmNo'; noBtn.textContent = 'Ruk jao';
+        noBtn.onclick = () => { box.remove(); addMessage('Theek hai, rok diya.', 'ulo'); };
+        box.appendChild(yesBtn); box.appendChild(noBtn);
+        log.appendChild(box);
+      }
+    }
+  } catch (err) {
+    thinking.remove();
+    addMessage('Connection error: ' + err.message, 'ulo');
+  }
+}
+
+document.getElementById('sendBtn').onclick = () => {
+  const text = textInput.value.trim();
+  if (text) { sendCommand(text); textInput.value = ''; }
+};
+textInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') document.getElementById('sendBtn').click();
+});
+
+// ---- Voice input (Chrome/Edge built-in speech recognition) ----
+// NOTE: this is NOT offline. The browser sends the audio to its vendor's
+// speech service (Google for Chrome, Microsoft for Edge) to turn it into text.
+const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+const micBtn = document.getElementById('micBtn');
+const langBtn = document.getElementById('langBtn');
+const autoSend = document.getElementById('autoSend');
+
+let voiceLang = 'hi-IN';
+try { voiceLang = localStorage.getItem('ulo_voice_lang') || 'hi-IN'; } catch (e) {}
+
+function renderLang() {
+  langBtn.textContent = voiceLang === 'hi-IN' ? 'हि' : 'EN';
+  langBtn.title = voiceLang === 'hi-IN'
+    ? 'Voice language: Hindi (tap to switch to English)'
+    : 'Voice language: English (tap to switch to Hindi)';
+}
+renderLang();
+langBtn.onclick = () => {
+  voiceLang = voiceLang === 'hi-IN' ? 'en-IN' : 'hi-IN';
+  try { localStorage.setItem('ulo_voice_lang', voiceLang); } catch (e) {}
+  renderLang();
+};
+
+function voiceErrorMessage(code) {
+  switch (code) {
+    case 'not-allowed':
+    case 'service-not-allowed':
+      return 'Mic ki permission blocked hai. Address bar ke paas lock/mic icon pe click karke Microphone ko Allow karo, phir page refresh karo.';
+    case 'no-speech':
+      return 'Kuch sunai nahi diya. Mic ke paas bolo aur phir se try karo.';
+    case 'audio-capture':
+      return 'Mic nahi mila, ya koi aur app use kar rahi hai. Mic connect/free karke dobara try karo.';
+    case 'network':
+      return 'Voice recognition ke liye internet chahiye (browser audio ko apni speech service pe bhejta hai). Internet check karo.';
+    case 'aborted':
+      return null;
+    default:
+      return 'Voice error: ' + code;
+  }
+}
+
+if (SpeechRecognition) {
+  let recognition = null;
+  let listening = false;
+
+  micBtn.onclick = () => {
+    if (listening && recognition) { recognition.stop(); return; }
+
+    recognition = new SpeechRecognition();
+    recognition.lang = voiceLang;
+    recognition.interimResults = true;   // show words live while speaking
+    recognition.continuous = false;      // the browser stops after a short pause
+    recognition.maxAlternatives = 1;
+    let finalText = '';
+
+    recognition.onstart = () => {
+      listening = true;
+      micBtn.textContent = '🔴';
+      micBtn.classList.add('listening');
+      textInput.placeholder = 'Sun raha hoon... bolo';
+    };
+    recognition.onresult = (event) => {
+      let interim = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const piece = event.results[i][0].transcript;
+        if (event.results[i].isFinal) { finalText += piece; } else { interim += piece; }
+      }
+      textInput.value = (finalText + interim).trim();
+    };
+    recognition.onerror = (event) => {
+      const msg = voiceErrorMessage(event.error);
+      if (msg) addMessage(msg, 'ulo');
+    };
+    recognition.onend = () => {
+      listening = false;
+      micBtn.textContent = '🎤';
+      micBtn.classList.remove('listening');
+      textInput.placeholder = 'Type or use the mic...';
+      // Only auto-send if the user opted in AND something was actually heard.
+      if (autoSend.checked && finalText.trim()) {
+        sendCommand(textInput.value.trim());
+        textInput.value = '';
+      }
+    };
+
+    try { recognition.start(); } catch (e) { addMessage('Mic start nahi ho paya: ' + e.message, 'ulo'); }
+  };
+} else {
+  micBtn.onclick = () => addMessage('Voice input is not supported in this browser. Use Chrome or Edge.', 'ulo');
+}
+
+// Register the service worker so this can be installed as an app on the
+// phone's home screen (Add to Home Screen) — free, no SMS costs, opens
+// instantly like a real app.
+checkHelper();
+setInterval(checkHelper, 15000);
+
+// ---- Hands-free: always listening, but only acts on sentences that start with the assistant's name ----
+const wakeBtn = document.getElementById('wakeBtn');
+const wakeNote = document.getElementById('wakeNote');
+let wakeOn = false, wakeRec = null, wakeAwaiting = 0, wakePaused = false, wakeTimer = null;
+function wakeNames() {
+  const n = String(ASSISTANT_NAME || 'Ulo').toLowerCase();
+  return Array.from(new Set([n, 'ulo', '\u0909\u0932\u094b', '\u090a\u0932\u094b', '\u092f\u0942\u0932\u094b', '\u0909\u0932\u094d\u0932\u0942']));
+}
+function stripWake(text) {
+  const names = wakeNames().map(n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  const re = new RegExp('^(?:hey|hi|ok|okay|hello|\u0939\u0947|\u0939\u0947\u0932\u094b)?[\\s,]*(?:' + names + ')(?=$|[\\s,!?:\\-]|\\.(?:\\s|$))[\\s,.!?:\\-]*(.*)$', 'iu');
+  const m = String(text || '').trim().match(re);
+  return m ? m[1].trim() : null;
+}
+function wakeStartLater() {
+  clearTimeout(wakeTimer);
+  wakeTimer = setTimeout(() => { try { if (wakeOn && wakeRec && !wakePaused) wakeRec.start(); } catch (e) {} }, 400);
+}
+function startWake() {
+  if (!SpeechRecognition) { addMessage('Hands-free ke liye Chrome ya Edge chahiye.', 'ulo'); return false; }
+  wakeRec = new SpeechRecognition();
+  wakeRec.lang = voiceLang;
+  wakeRec.continuous = true;
+  wakeRec.interimResults = false;
+  wakeRec.onresult = (event) => {
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      if (!event.results[i].isFinal || speakingNow) continue;          // ignore Ulo's own voice
+      const heard = event.results[i][0].transcript.trim();
+      if (!heard) continue;
+      const cmd = stripWake(heard);
+      if (cmd) { wakeAwaiting = 0; sendCommand(cmd); }
+      else if (cmd === '') { wakeAwaiting = Date.now() + 8000; addMessage('Haan, boliye...', 'ulo'); }
+      else if (wakeAwaiting > Date.now()) { wakeAwaiting = 0; sendCommand(heard); }   // name said first, command in the next sentence
+    }
+  };
+  wakeRec.onerror = (e) => {
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { addMessage(voiceErrorMessage(e.error), 'ulo'); setWake(false); }
+  };
+  wakeRec.onend = () => { if (wakeOn && !wakePaused) wakeStartLater(); };
+  try { wakeRec.start(); return true; } catch (e) { return false; }
+}
+function wakePause() { wakePaused = true; try { if (wakeRec && wakeOn) wakeRec.stop(); } catch (e) {} }
+function wakeResume() { wakePaused = false; if (wakeOn && wakeRec) wakeStartLater(); }
+function setWake(on) {
+  wakeOn = on;
+  wakeBtn.classList.toggle('on', on);
+  wakeNote.style.display = on ? 'block' : 'none';
+  micBtn.disabled = on;
+  if (on) {
+    if (!startWake()) { wakeOn = false; wakeBtn.classList.remove('on'); wakeNote.style.display = 'none'; micBtn.disabled = false; return; }
+    addMessage(`Hands-free chalu. "${ASSISTANT_NAME} ..." bolke bulao.` + (speakOn ? '' : ' (Bolke jawab sunne ke liye speaker button bhi dabao.)'), 'ulo');
+  } else {
+    clearTimeout(wakeTimer);
+    try { if (wakeRec) wakeRec.stop(); } catch (e) {}
+    wakeRec = null;
+  }
+}
+wakeBtn.onclick = () => setWake(!wakeOn);
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./service-worker.js').catch(() => {});
+  });
+}
+</script>
+</body>
+</html>

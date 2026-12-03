@@ -1,0 +1,63 @@
+version: "3.8"
+
+services:
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: ulo_n8n
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5678:5678"
+    environment:
+      - N8N_BASIC_AUTH_ACTIVE=true
+      - N8N_BASIC_AUTH_USER=${N8N_USER}
+      - N8N_BASIC_AUTH_PASSWORD=${N8N_PASSWORD}
+      - GENERIC_TIMEZONE=Asia/Kolkata
+    volumes:
+      - n8n_data:/home/node/.n8n
+    networks:
+      - ulo_net
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ulo_ollama
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    networks:
+      - ulo_net
+
+  fastapi_service:
+    build: ./fastapi_service
+    container_name: ulo_fastapi
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      - ULO_API_KEY=${ULO_API_KEY}
+      - ASSISTANT_NAME=${ASSISTANT_NAME:-Ulo}
+      - EMAIL_ADDRESS=${EMAIL_ADDRESS:-}
+      - EMAIL_APP_PASSWORD=${EMAIL_APP_PASSWORD:-}
+      - SMTP_SERVER=${SMTP_SERVER:-smtp.gmail.com}
+      - SMTP_PORT=${SMTP_PORT:-587}
+      - IMAP_SERVER=${IMAP_SERVER:-imap.gmail.com}
+      - DEFAULT_CITY=${DEFAULT_CITY:-}
+      - CALENDAR_ICS_URL=${CALENDAR_ICS_URL:-}
+      - UTC_OFFSET_MINUTES=${UTC_OFFSET_MINUTES:-330}
+    volumes:
+      - ./fastapi_service:/app
+      - ./fastapi_service/session_data:/app/session_data
+      - ./ulo_interface.html:/app/interface/ulo_interface.html
+      - ./manifest.json:/app/interface/manifest.json
+      - ./service-worker.js:/app/interface/service-worker.js
+    networks:
+      - ulo_net
+
+volumes:
+  n8n_data:
+  ollama_data:
+
+networks:
+  ulo_net:
+    driver: bridge
